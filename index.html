@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>MotoMeter SF Ultimate - V1.9 HUD Navi</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&display=swap');
+
+        :root {
+            --bg-color: #05080a;
+            --text-color: #00ffff;
+            --needle-main: #ff0055;
+            --btn-bg: rgba(0,255,255,0.05);
+            --orange-z: #ffa500;
+            --nav-color: #ffff00; /* ナビ用イエロー */
+        }
+
+        body.inverted {
+            --bg-color: #dcdcdc;
+            --text-color: #000;
+            --needle-main: #d00;
+            --btn-bg: rgba(0,0,0,0.05);
+            --orange-z: #d47a00;
+            --nav-color: #ff4500; /* ライトモードは見やすいオレンジ */
+        }
+
+        body { 
+            background: var(--bg-color); color: var(--text-color); 
+            font-family: 'Orbitron', sans-serif, Arial; text-align: center; 
+            margin: 0; overflow: hidden; display: flex; flex-direction: column;
+            justify-content: center; align-items: center; height: 100vh;
+            touch-action: manipulation;
+        }
+
+        #speed-particles { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+        #gauge-container { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; width: 100%; }
+        
+        canvas { width: 100vw; max-width: 600px; height: auto; }
+        
+        #digital-display-container { 
+            margin-top: -80px; height: 130px; display: flex; flex-direction: column; 
+            justify-content: center; align-items: center; width: 320px; pointer-events: none;
+        }
+
+        .digital-value { font-weight: 700; line-height: 1.0; white-space: nowrap; letter-spacing: -1px; }
+        #gps-speed-big { font-size: 5.2rem; color: #fff; text-shadow: 0 0 15px rgba(0,255,255,0.3); }
+        body.inverted #gps-speed-big { color: #000; text-shadow: none; }
+        #digital-rpm-small { font-size: 2.6rem; color: var(--text-color); opacity: 0.95; }
+        .unit-label { font-size: 0.8rem; opacity: 0.5; margin-left: 5px; font-weight: 400; }
+
+        .controls { margin-top: 10px; z-index: 1000; display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; width: 95%; }
+        .btn { padding: 12px 16px; font-size: 0.8rem; font-family: inherit; cursor: pointer; border-radius: 4px; border: 1px solid var(--text-color); background: var(--btn-bg); color: var(--text-color); text-transform: uppercase; font-weight: bold; }
+        .btn.active { background: #ff0055 !important; color: #fff !important; }
+
+        /* --- 新設：HUDナビゲーションウィジェット --- */
+        #nav-widget {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 500;
+            display: none; /* 目的地がない時は消す */
+            flex-direction: column;
+            align-items: center;
+            pointer-events: none;
+            filter: drop-shadow(0 0 5px rgba(0,0,0,0.5));
+        }
+        
+        #nav-arrow {
+            width: 0; 
+            height: 0; 
+            border-left: 20px solid transparent;
+            border-right: 20px solid transparent;
+            border-bottom: 60px solid var(--nav-color);
+            transform-origin: center center;
+            margin-bottom: 10px;
+            /* 矢印の形状を鋭くする */
+            clip-path: polygon(50% 0%, 0% 100%, 50% 80%, 100% 100%);
+            width: 50px; height: 60px; /* サイズ調整用Box */
+            background-color: var(--nav-color);
+            border: none;
+        }
+
+        #nav-dist {
+            font-size: 1.4rem;
+            font-weight: bold;
+            color: var(--nav-color);
+            text-shadow: 0 0 5px rgba(0,0,0,0.8);
+        }
+        
+        #nav-label {
+            font-size: 0.7rem;
+            color: var(--text-color);
+            opacity: 0.8;
+            margin-top: -2px;
+        }
+
+        /* 設定画面 */
+        #settings-page {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: var(--bg-color); display: none; flex-direction: column;
+            z-index: 2000; opacity: 1.0; overflow-y: auto; padding-bottom: 40px;
+        }
+        
+        #map { 
+            width: 90%; height: 300px; margin: 10px auto; 
+            border: 2px solid var(--text-color); border-radius: 8px; 
+            z-index: 2001; flex-shrink: 0;
+            background: rgba(128,128,128,0.2);
+        }
+        
+        .setting-group { margin: 8px; text-align: center; }
+        label { font-size: 0.75rem; opacity: 0.8; display: block; margin-bottom: 4px; font-weight: bold; }
+        select, input { font-family: inherit; font-size: 1.2rem; padding: 8px; background: rgba(0,0,0,0.2); color: var(--text-color); border: 1px solid var(--text-color); text-align: center; width: 240px; border-radius: 4px; }
+    </style>
+</head>
+<body>
+
+    <canvas id="speed-particles"></canvas>
+
+    <div id="nav-widget">
+        <div id="nav-arrow"></div>
+        <div id="nav-dist">0m</div>
+        <div id="nav-label">TARGET</div>
+    </div>
+
+    <div id="gauge-container">
+        <canvas id="gaugeCanvas" width="600" height="600"></canvas>
+        <div id="digital-display-container">
+            <div id="digital-rpm-small" class="digital-value">0<span class="unit-label">RPM</span></div>
+            <div id="gps-speed-big" class="digital-value">0<span class="unit-label">km/h</span></div>
+        </div>
+    </div>
+
+    <div class="controls">
+        <button id="bleConnectBtn" class="btn">BT Connect</button>
+        <button id="autoLearnBtn" class="btn">Auto Learn</button>
+        <button id="demoBtn" class="btn">Demo</button>
+        <button id="configBtn" class="btn">Settings / Map</button>
+    </div>
+
+    <div id="settings-page">
+        <h2 style="letter-spacing:3px; margin-top: 30px;">SYSTEM SETTINGS</h2>
+        
+        <div style="border: 1px solid var(--text-color); width: 92%; margin: 10px auto; padding: 15px 10px; border-radius: 8px; background: rgba(0,0,0,0.3);">
+            <label style="color:var(--nav-color); font-weight:bold; font-size: 0.9rem; margin-bottom: 8px;">TAP MAP TO SET DESTINATION</label>
+            <div id="map"></div>
+            <div class="setting-group" style="display: flex; justify-content: center; gap: 10px;">
+                <input type="number" id="target-lat" step="0.000001" placeholder="Lat" style="width: 110px; font-size: 0.8rem;">
+                <input type="number" id="target-lon" step="0.000001" placeholder="Lon" style="width: 110px; font-size: 0.8rem;">
+            </div>
+            <button id="clearNavBtn" class="btn" style="margin-top:10px; border-color:#f00; color:#f00;">CLEAR DESTINATION</button>
+        </div>
+
+        <div class="setting-group"><label>DARK / LIGHT MODE</label><select id="invert-select"><option value="false">DARK</option><option value="true">LIGHT</option></select></div>
+        <div class="setting-group"><label>PPR (PULSE / REV)</label><select id="ppr-select"><option value="0.5">0.5</option><option value="1.0" selected>1.0</option><option value="2.0">2.0</option></select></div>
+        <div class="setting-group"><label>MAX RPM SCALE</label><select id="range-select"><option value="10000">10,000</option><option value="15000">15,000</option><option value="20000">20,000</option></select></div>
+        <div class="setting-group"><label>RED LINE START</label><input type="number" id="red-line-input" value="9000"></div>
+        <div class="setting-group"><label>SHIFT LIMIT (FLASH)</label><input type="number" id="shift-limit-input" value="9500"></div>
+        
+        <button id="closeConfigBtn" class="btn" style="margin: 20px 0 50px 0; background: var(--text-color); color: var(--bg-color); padding: 15px 80px; font-size: 1.0rem;">APPLY & SAVE</button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gaugeCanvas');
+        const ctx = canvas.getContext('2d');
+        const bgCanvas = document.getElementById('speed-particles');
+        const bctx = bgCanvas.getContext('2d');
+        const rpmEl = document.getElementById('digital-rpm-small');
+        const spdEl = document.getElementById('gps-speed-big');
+        
+        // ナビ用エレメント
+        const navWidget = document.getElementById('nav-widget');
+        const navArrow = document.getElementById('nav-arrow');
+        const navDist = document.getElementById('nav-dist');
+
+        bgCanvas.width = window.innerWidth;
+        bgCanvas.height = window.innerHeight;
+
+        let rpm = 0, displayRpm = 0, speedKmH = 0, gear = "Z";
+        let ppr = 1.0, currentHeading = 0, displayHeading = 0;
+        let curLat = 0, curLon = 0, targetLat = 0, targetLon = 0;
+        let peakRpm = 0, peakTimestamp = 0, peakDuration = 3000;
+        let maxRpm = 10000, redLine = 9000, shiftLimit = 9500, isInverted = false;
+        let isDemo = false, demoTime = 0, stars = [], isAutoLearning = false;
+        let ratios = JSON.parse(localStorage.getItem('motoMeterRatios')) || [0,0,0,0,0,0];
+        let map, marker;
+        let stableCounter = 0, lastRatio = 0;
+
+        function initMap() {
+            const initialLat = targetLat || 35.6895;
+            const initialLon = targetLon || 139.6917;
+
+            if (!map) {
+                map = L.map('map').setView([initialLat, initialLon], 13);
+                L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap' }).addTo(map);
+
+                if (targetLat && targetLon) {
+                    marker = L.marker([targetLat, targetLon]).addTo(map);
+                }
+                map.on('click', function(e) {
+                    const lat = e.latlng.lat.toFixed(6);
+                    const lon = e.latlng.lng.toFixed(6);
+                    document.getElementById('target-lat').value = lat;
+                    document.getElementById('target-lon').value = lon;
+                    if (marker) marker.setLatLng(e.latlng);
+                    else marker = L.marker(e.latlng).addTo(map);
+                });
+            }
+            setTimeout(() => { map.invalidateSize(); }, 300);
+        }
+
+        function startGPS() {
+            if ("geolocation" in navigator) {
+                navigator.geolocation.watchPosition(
+                    (pos) => {
+                        curLat = pos.coords.latitude; curLon = pos.coords.longitude;
+                        if (!isDemo && pos.coords.speed !== null) speedKmH = pos.coords.speed * 3.6; 
+                        
+                        // ハイブリッドコンパスロジック
+                        // 5km/h以上ならGPSヘディング、それ以外はデバイスコンパス(あれば)または維持
+                        if (pos.coords.speed && (pos.coords.speed * 3.6) > 5 && pos.coords.heading !== null) {
+                           currentHeading = pos.coords.heading;
+                        }
+                    },
+                    (err) => console.warn(err), { enableHighAccuracy: true }
+                );
+                
+                // デバイスオリエンテーション（電子コンパス）の取得
+                window.addEventListener("deviceorientation", (event) => {
+                    // 低速時は磁気センサー優先
+                    if (speedKmH <= 5 && event.alpha !== null) {
+                         // iOSとAndroidでalphaの扱いが違うが、簡易的にWebkit対応も含める
+                         if(event.webkitCompassHeading) {
+                             currentHeading = event.webkitCompassHeading;
+                         } else {
+                             currentHeading = 360 - event.alpha; 
+                         }
+                    }
+                }, true);
+            }
+        }
+
+        async function connectBLE() {
+            startGPS();
+            try {
+                const device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'Moto' }], optionalServices: ["6e400001-b5a3-f393-e0a9-e50e24dcca9e"] });
+                const server = await device.gatt.connect();
+                const service = await server.getPrimaryService("6e400001-b5a3-f393-e0a9-e50e24dcca9e");
+                const char = await service.getCharacteristic("6e400003-b5a3-f393-e0a9-e50e24dcca9e");
+                await char.startNotifications();
+                char.addEventListener('characteristicvaluechanged', (e) => {
+                    const val = new TextDecoder().decode(e.target.value).trim();
+                    if (val !== "" && !isNaN(val)) {
+                        const r = parseInt(val);
+                        if (!isNaN(r)) rpm = r / (ppr > 0 ? ppr : 1.0);
+                    }
+                });
+                document.getElementById('bleConnectBtn').innerText = "Connected";
+            } catch (err) { alert("BLE Error: " + err); }
+        }
+
+        // 2点間のベアリング計算
+        function getBearing(lat1, lon1, lat2, lon2) {
+            const φ1 = lat1 * Math.PI / 180, φ2 = lat2 * Math.PI / 180;
+            const Δλ = (lon2 - lon1) * Math.PI / 180;
+            const y = Math.sin(Δλ) * Math.cos(φ2);
+            const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
+            return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+        }
+
+        // 2点間の距離計算 (Haversine formula) -> メートル
+        function getDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371e3; // 地球の半径(m)
+            const φ1 = lat1 * Math.PI/180;
+            const φ2 = lat2 * Math.PI/180;
+            const Δφ = (lat2-lat1) * Math.PI/180;
+            const Δλ = (lon2-lon1) * Math.PI/180;
+            const a = Math.sin(Δφ/2) * Math.sin(Δφ/2) +
+                      Math.cos(φ1) * Math.cos(φ2) *
+                      Math.sin(Δλ/2) * Math.sin(Δλ/2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+            return R * c;
+        }
+
+        function updateNavWidget() {
+            if (targetLat !== 0 && targetLon !== 0 && curLat !== 0) {
+                navWidget.style.display = "flex";
+                
+                // 距離計算と表示
+                const distM = getDistance(curLat, curLon, targetLat, targetLon);
+                if (distM >= 1000) {
+                    navDist.innerText = (distM / 1000).toFixed(1) + "km";
+                } else {
+                    navDist.innerText = Math.round(distM) + "m";
+                }
+
+                // 矢印の回転 (ターゲット方位 - 現在のヘディング)
+                const targetBearing = getBearing(curLat, curLon, targetLat, targetLon);
+                let relAngle = targetBearing - currentHeading;
+                // CSSのrotateは時計回りがプラス。0度が上(北)。
+                // 矢印は初期状態で上を向いている前提
+                navArrow.style.transform = `rotate(${relAngle}deg)`;
+
+            } else {
+                navWidget.style.display = "none";
+            }
+        }
+
+        function updateGearLogic() {
+            if (speedKmH >= 5 && rpm > 0) {
+                const currentRatio = rpm / speedKmH;
+                if (isAutoLearning && rpm >= 1500) {
+                    if (Math.abs(currentRatio - lastRatio) < (currentRatio * 0.02)) {
+                        stableCounter++;
+                        if (stableCounter > 90) {
+                            let registered = ratios.some(r => Math.abs(r - currentRatio) < (r * 0.1));
+                            if (!registered) { for (let i=0; i<6; i++) { if (ratios[i] === 0) { ratios[i]=currentRatio; ratios.sort((a,b)=>b-a); localStorage.setItem('motoMeterRatios', JSON.stringify(ratios)); break; } } }
+                            stableCounter = 0;
+                        }
+                    } else stableCounter = 0;
+                    lastRatio = currentRatio;
+                }
+                let best = "Z", minD = 999;
+                ratios.forEach((r, i) => { if (r === 0) return; const d = Math.abs(currentRatio - r); if (d < minD && d < (r * 0.12)) { minD = d; best = (i+1).toString(); } });
+                gear = best;
+            } else gear = "Z";
+        }
+
+        class Star {
+            constructor() { this.reset(); }
+            reset() { this.x=(Math.random()-0.5)*bgCanvas.width; this.y=(Math.random()-0.5)*bgCanvas.height; this.z=bgCanvas.width; }
+            update(s) { this.z -= s; if (this.z <= 1) this.reset(); }
+            draw() {
+                const f = bgCanvas.width/this.z;
+                bctx.fillStyle = isInverted ? `rgba(0,0,0,${Math.min(0.3, f*0.05)})` : `rgba(0,255,255,${Math.min(1, f*0.1)})`;
+                bctx.beginPath(); bctx.arc(this.x*f+bgCanvas.width/2, this.y*f+bgCanvas.height/2, f, 0, Math.PI*2); bctx.fill();
+            }
+        }
+        for(let i=0; i<80; i++) stars.push(new Star());
+
+        function drawCompass(cx, cy, radius) {
+            const compassArc = 120 * (Math.PI / 180);
+            const startAngle = -Math.PI/2 - compassArc/2;
+            const endAngle = -Math.PI/2 + compassArc/2;
+
+            ctx.save();
+            ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, radius + 40, startAngle, endAngle); ctx.closePath(); ctx.clip();
+
+            let angleDiff = currentHeading - displayHeading;
+            if (angleDiff > 180) angleDiff -= 360; if (angleDiff < -180) angleDiff += 360;
+            displayHeading += angleDiff * 0.1;
+
+            for (let i = 0; i < 360; i += 5) {
+                let relAzimuth = i - displayHeading;
+                while (relAzimuth > 180) relAzimuth -= 360; while (relAzimuth < -180) relAzimuth += 360;
+                if (Math.abs(relAzimuth) > 70) continue;
+
+                const drawAngle = -Math.PI/2 + (relAzimuth * Math.PI / 180);
+                
+                ctx.beginPath();
+                ctx.moveTo(cx + Math.cos(drawAngle) * (radius - 8), cy + Math.sin(drawAngle) * (radius - 8));
+                ctx.lineTo(cx + Math.cos(drawAngle) * (radius + 8), cy + Math.sin(drawAngle) * (radius + 8));
+                ctx.strokeStyle = isInverted ? "#000" : "#0ff";
+                ctx.lineWidth = (i % 90 === 0) ? 3 : 1; ctx.stroke();
+
+                if (i % 45 === 0) {
+                    const labels = {0:"N", 45:"NE", 90:"E", 135:"SE", 180:"S", 225:"SW", 270:"W", 315:"NW"};
+                    ctx.fillStyle = (i % 90 === 0) ? (isInverted ? "#000" : "#fff") : (isInverted ? "#333" : "#0ff");
+                    ctx.font = (i % 90 === 0) ? "bold 18px Orbitron" : "bold 13px Orbitron";
+                    ctx.textAlign = "center";
+                    ctx.fillText(labels[i], cx + Math.cos(drawAngle) * (radius + 28), cy + Math.sin(drawAngle) * (radius + 28));
+                }
+            }
+            
+            ctx.restore(); 
+            // センターマーカー
+            ctx.beginPath(); ctx.moveTo(cx, cy-radius+10); ctx.lineTo(cx-8, cy-radius+24); ctx.lineTo(cx+8, cy-radius+24); ctx.closePath(); ctx.fillStyle="#ff0055"; ctx.fill();
+        }
+
+        function draw() {
+            if (isNaN(rpm)) rpm = 0;
+            
+            if (isDemo) {
+                demoTime += 0.02;
+                rpm = 1500 + 5000 + Math.sin(demoTime) * 5000; speedKmH = rpm / 60;
+                currentHeading = (demoTime * 10) % 360;
+                // デモ用ターゲット
+                targetLat = 35.6; targetLon = 139.6; curLat = 35.0; curLon = 139.0;
+                
+                let dr = (rpm - 1500) / (maxRpm - 1500);
+                if (dr < 0.1) gear = "D"; else if (dr < 0.25) gear = "1"; else if (dr < 0.4) gear = "2"; else if (dr < 0.55) gear = "3"; else if (dr < 0.7) gear = "4"; else if (dr < 0.85) gear = "5"; else gear = "6";
+            } else updateGearLogic();
+
+            bctx.fillStyle = isInverted ? "#dcdcdc" : "#05080a"; bctx.fillRect(0,0, bgCanvas.width, bgCanvas.height);
+            if (isDemo || speedKmH > 5) stars.forEach(s => { s.update(speedKmH / 12 + 0.3); s.draw(); });
+
+            // 左上ナビの更新
+            updateNavWidget();
+
+            ctx.clearRect(0,0,600,600);
+            const cx=300, cy=300;
+
+            drawCompass(cx, cy, 265);
+
+            // --- タコメーター描画 ---
+            const startA=0.75*Math.PI, totalA=1.5*Math.PI;
+            const bezelBaseR=235, bezelWidth=55;
+            
+            ctx.beginPath(); ctx.arc(cx, cy, bezelBaseR, 0.73*Math.PI, 0.27*Math.PI);
+            ctx.strokeStyle = isInverted ? "#bbb" : "#111"; ctx.lineWidth = bezelWidth; ctx.stroke();
+            
+            const bG = ctx.createLinearGradient(0, cy-bezelBaseR, 0, cy+bezelBaseR);
+            bG.addColorStop(0, isInverted ? "#eee" : "#2c3e50"); bG.addColorStop(1, isInverted ? "#999" : "#000");
+            ctx.beginPath(); ctx.arc(cx, cy, bezelBaseR, 0.73*Math.PI, 0.27*Math.PI);
+            ctx.strokeStyle = bG; ctx.lineWidth = bezelWidth - 4; ctx.stroke();
+
+            if (isNaN(displayRpm)) displayRpm = 0;
+            displayRpm += (rpm - displayRpm) * 0.15;
+            
+            const ratioRing = Math.min(displayRpm / maxRpm, 1);
+            if (ratioRing > 0) {
+                ctx.save(); ctx.beginPath();
+                const indicatorR = bezelBaseR + (bezelWidth/2) - 6;
+                const isFlash = (displayRpm >= shiftLimit && Math.floor(Date.now()/50) % 2 === 0);
+                const hue = 180 - (ratioRing * 180);
+                
+                ctx.arc(cx, cy, indicatorR, startA, startA + (ratioRing * totalA));
+                ctx.strokeStyle = isFlash ? "#ffffff" : `hsla(${hue}, 100%, 50%, 0.8)`;
+                ctx.lineWidth = 12; ctx.lineCap = "round"; ctx.stroke(); ctx.restore();
+            }
+
+            const innerLineR = bezelBaseR - (bezelWidth/2);
+            ctx.strokeStyle = isInverted ? "#000" : "#00ffff"; ctx.lineWidth = 2.0;
+            ctx.beginPath(); ctx.arc(cx, cy, innerLineR, 0.73*Math.PI, 0.27*Math.PI); ctx.stroke();
+
+            const tickCount = maxRpm / 500;
+            for (let i = 0; i <= tickCount; i++) {
+                const angle = startA + (i / tickCount) * totalA;
+                const isMaj = i % 2 === 0;
+                const isRed = (i*500 >= redLine);
+
+                ctx.beginPath(); ctx.moveTo(cx + Math.cos(angle) * (innerLineR-8), cy + Math.sin(angle) * (innerLineR-8));
+                ctx.lineTo(cx + Math.cos(angle) * (innerLineR-20), cy + Math.sin(angle) * (innerLineR-20));
+                ctx.strokeStyle = isRed ? "#ff0000" : (isInverted ? "#000" : "#0ff");
+                ctx.lineWidth = isMaj ? 4 : 2; ctx.stroke();
+                
+                if (isMaj) {
+                    ctx.fillStyle = isRed ? "#ff0000" : (isInverted ? "#000" : "#fff");
+                    ctx.font = "bold 34px Orbitron"; ctx.textAlign = "center";
+                    ctx.fillText((i/2).toString(), cx + Math.cos(angle) * (bezelBaseR - 8), cy + Math.sin(angle) * (bezelBaseR - 8));
+                }
+            }
+
+            if (displayRpm > peakRpm) { peakRpm = displayRpm; peakTimestamp = Date.now(); }
+            else if (Date.now() - peakTimestamp > peakDuration) { peakRpm += (displayRpm - peakRpm) * 0.05; }
+            
+            const needleLen = innerLineR - 15;
+            
+            const peakAng = startA + (Math.min(peakRpm, maxRpm)/maxRpm)*totalA;
+            ctx.save(); ctx.translate(cx, cy); ctx.rotate(peakAng);
+            ctx.beginPath(); ctx.moveTo(-30, -4); ctx.lineTo(needleLen, -1); ctx.lineTo(needleLen, 1); ctx.lineTo(-30, 4);
+            ctx.fillStyle = "#ff0055"; ctx.globalAlpha = 0.5; ctx.fill(); ctx.restore();
+
+            const ang = startA + (Math.min(displayRpm, maxRpm)/maxRpm)*totalA;
+            ctx.save(); ctx.translate(cx, cy); ctx.rotate(ang);
+            ctx.beginPath(); ctx.moveTo(-35, -6); ctx.lineTo(needleLen, -1.5); ctx.lineTo(needleLen, 1.5); ctx.lineTo(-35, 6);
+            ctx.fillStyle = "#ff0055"; ctx.globalAlpha = 1.0; ctx.fill(); ctx.restore();
+
+            ctx.beginPath(); ctx.arc(cx, cy, 55, 0, Math.PI*2); ctx.fillStyle = isInverted ? "#999" : "#000"; ctx.fill();
+            ctx.fillStyle = (gear === "Z") ? (isInverted ? "#d47a00" : "#ffa500") : (isInverted ? "#000" : "#fff");
+            ctx.font = "bold 70px Orbitron"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+            ctx.fillText(gear, cx, cy);
+
+            rpmEl.innerHTML = `${Math.round(displayRpm)}<span class="unit-label">RPM</span>`;
+            spdEl.innerHTML = `${Math.round(speedKmH)}<span class="unit-label">km/h</span>`;
+            requestAnimationFrame(draw);
+        }
+
+        function loadSettings() {
+            targetLat = parseFloat(localStorage.getItem('motoNavLat') || 0);
+            targetLon = parseFloat(localStorage.getItem('motoNavLon') || 0);
+            document.getElementById('target-lat').value = targetLat || "";
+            document.getElementById('target-lon').value = targetLon || "";
+            
+            let sPPR = localStorage.getItem('motoMeterPPR');
+            if (!sPPR || isNaN(parseFloat(sPPR))) sPPR = "1.0";
+            ppr = parseFloat(sPPR);
+            document.getElementById('ppr-select').value = sPPR;
+
+            maxRpm = parseInt(localStorage.getItem('motoMeterRange') || "10000");
+            redLine = parseInt(localStorage.getItem('motoMeterRedLine') || "9000");
+            shiftLimit = parseInt(localStorage.getItem('motoMeterShiftLimit') || "9500");
+            
+            isInverted = localStorage.getItem('motoMeterInvert') === "true";
+            if (isInverted) {
+                document.body.classList.add('inverted');
+                document.getElementById('invert-select').value = "true";
+            }
+        }
+
+        document.getElementById('configBtn').onclick = () => {
+            document.getElementById('settings-page').style.display = 'flex';
+            setTimeout(initMap, 200); 
+        };
+
+        document.getElementById('clearNavBtn').onclick = () => {
+            document.getElementById('target-lat').value = "";
+            document.getElementById('target-lon').value = "";
+            if (marker) map.removeLayer(marker);
+            marker = null;
+        };
+
+        document.getElementById('closeConfigBtn').onclick = () => {
+            localStorage.setItem('motoNavLat', document.getElementById('target-lat').value);
+            localStorage.setItem('motoNavLon', document.getElementById('target-lon').value);
+            localStorage.setItem('motoMeterInvert', document.getElementById('invert-select').value);
+            localStorage.setItem('motoMeterRange', document.getElementById('range-select').value);
+            localStorage.setItem('motoMeterRedLine', document.getElementById('red-line-input').value);
+            localStorage.setItem('motoMeterShiftLimit', document.getElementById('shift-limit-input').value);
+            localStorage.setItem('motoMeterPPR', document.getElementById('ppr-select').value);
+            location.reload(); 
+        };
+
+        document.getElementById('bleConnectBtn').onclick = connectBLE;
+        document.getElementById('demoBtn').onclick = (e) => { isDemo = !isDemo; e.target.classList.toggle('active'); };
+        
+        loadSettings(); startGPS(); draw();
+    </script>
+</body>
+</html>
